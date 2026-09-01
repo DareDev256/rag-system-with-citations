@@ -3,9 +3,9 @@
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776ab?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![FAISS](https://img.shields.io/badge/FAISS-vector_search-4A154B?style=flat-square)
-![Version](https://img.shields.io/badge/version-1.20.6-blue?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-488_passing-2ea44f?style=flat-square)
-![Security](https://img.shields.io/badge/defense_layers-22-e05d44?style=flat-square&logo=shield)
+![Version](https://img.shields.io/badge/version-1.24.3-blue?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-570_passing-2ea44f?style=flat-square)
+![Security](https://img.shields.io/badge/defense_layers-25-e05d44?style=flat-square&logo=shield)
 
 A production-hardened Retrieval-Augmented Generation API that delivers grounded answers with explicit source citations, real-time confidence scoring, and 18-layer defense-in-depth security.
 
@@ -25,7 +25,7 @@ Standard LLM APIs hallucinate freely and report high confidence regardless. This
 - **22-layer security** — rate limiting (thread-safe), API auth, input validation, output sanitization, HSTS, CSP (validated), request tracing, SSRF prevention (base URL + embeddings + LLM proxy), webhook HMAC verification, header injection defense, auth failure logging, pinned dependencies, CI security scanning, indirect prompt injection defense (snippet truncation + injection pattern neutralization + XML delimiter isolation), **metadata schema validation** (CWE-20 — type/length/format enforcement on ingest + storage load)
 - **Provider-agnostic** — swap OpenAI for Claude, Ollama, or any OpenAI-compatible proxy with one env var
 - **Webhook-triggered reindexing** — `POST /webhook/reindex` with HMAC-SHA256 signature verification for CMS/CI pipeline integration
-- **488 tests, zero external deps** — full mock coverage, runs without API keys or FAISS indexes
+- **554 tests, zero external deps** — full mock coverage across 20 suites, runs without API keys or FAISS indexes
 
 ## Architecture
 
@@ -177,7 +177,7 @@ Real metric, not model self-assessment:
 
 | Layer | Defense | CWE |
 |-------|---------|-----|
-| 1 | Rate limiting (per-IP sliding window) | CWE-770 |
+| 1 | Rate limiting (per-IP sliding window, hard-capped memory) | CWE-770 |
 | 2 | Trusted proxy IP resolution | CWE-348 |
 | 3 | API key auth (constant-time comparison) | CWE-862 |
 | 4 | Request body size cap (Content-Length + chunked) | CWE-400 |
@@ -204,13 +204,14 @@ Full architecture and threat model: **[docs/security.md](docs/security.md)**
 
 ### Deep Dives
 
+- **[Synthesis Pipeline](docs/synthesis-pipeline.md)** — `analyze_citations()`, `CitationAnalysis` dataclass, confidence scoring algorithm, diagnostics pipeline, prompt injection defense
 - **[Security Architecture](docs/security.md)** — full threat model, 22-layer CWE mapping, configuration reference, known gaps
 - **[Proxy Integration](docs/proxy-integration.md)** — LiteLLM, OpenRouter, Ollama, vLLM setup guides
 - **[SocialBu MCP Integration](docs/socialbu-mcp-integration.md)** — connect AI agents to SocialBu for automated social media posting via MCP + OpenAPI proxy
 
 ## Testing
 
-488 tests across 18 suites. All mocked — runs without API keys, FAISS indexes, or network access:
+547 tests across 20 suites. All mocked — runs without API keys, FAISS indexes, or network access:
 
 ```bash
 pytest tests/ -v
@@ -218,7 +219,7 @@ pytest tests/ -v
 
 | Suite | Tests | Scope |
 |-------|------:|-------|
-| `test_hardening.py` | 92 | Security headers, prompt injection, rate limiting, SSRF prevention, error sanitization |
+| `test_hardening.py` | 95 | Security headers, prompt injection, rate limiting, SSRF prevention, error sanitization |
 | `test_edge_cases.py` | 62 | Unicode, boundary values, type coercion, hallucination edge cases |
 | `test_core.py` | 52 | Citation extraction, confidence scoring, schema validation, metrics |
 | `test_response_builders.py` | 40 | Citation assembly, diagnostics math, LLM output parsing, None-guard defense, type coercion |
@@ -227,7 +228,7 @@ pytest tests/ -v
 | `test_search.py` | 19 | Embedder singleton, search orchestration, model failure recovery |
 | `test_integration_gaps.py` | 18 | Lifespan, ingest pipeline, client factories, race conditions |
 | `test_ip_resolution.py` | 18 | Proxy extraction, spoofing resistance, IPv6, fallback |
-| `test_vector_store.py` | 17 | FAISS wrapper — load/save/search, dimension validation |
+| `test_vector_store.py` | 19 | FAISS wrapper — load/save/search, dimension validation, atomic save crash-safety |
 | `test_middleware.py` | 17 | Body size, request ID, global exception handler |
 | `test_resilience.py` | 16 | File I/O failures, corrupted state, singleton poisoning |
 | `test_llm.py` | 14 | Sync LLM mocks — classification, synthesis, error handling |
@@ -235,6 +236,8 @@ pytest tests/ -v
 | `test_api.py` | 14 | FastAPI endpoint tests — happy path, validation, diagnostics |
 | `test_evaluation.py` | 13 | Evaluation pipeline, keyword matching, CSV output |
 | `test_auth.py` | 10 | API key auth — Bearer/X-API-Key, rejection, constant-time |
+| `test_recent_refactors.py` | 22 | CitationAnalysis pipeline, prompt constants, synthesis builder, dimension validation |
+| `test_critical_paths.py` | 30 | _safe_llm_call error fallbacks, call_llm delegation, classification parsing, confidence optimization, doc_id edge cases |
 | `test_chunked_bypass.py` | 8 | Chunked encoding enforcement, early abort, multi-chunk accumulation |
 
 All tests use mocks — no FAISS index, no OpenAI API calls, no external dependencies required to run.
@@ -289,8 +292,10 @@ src/
 │   ├── response.py      # Citation assembly + diagnostics builders
 │   └── schemas.py       # Pydantic request/response models
 ├── llm/
+│   ├── citations.py     # Citation analysis — pattern matching, set math, confidence scoring (CitationAnalysis dataclass)
+│   ├── client.py        # LLM client infrastructure — config, SSRF defense, thread-safe singletons, raw call helpers
 │   ├── prompt.py        # RAG + classification prompt templates
-│   └── synthesize.py    # LLM calls (sync + async), prompt constants, safe-call helpers, CitationAnalysis, confidence scoring
+│   └── synthesize.py    # LLM orchestration — safe-call wrappers, classification/synthesis entry points, prompt constants
 ├── retrieval/
 │   ├── embed.py         # Sentence Transformers embedder (singleton)
 │   ├── search.py        # Search orchestration layer
@@ -304,6 +309,7 @@ src/
 └── utils/
     ├── env.py           # Safe env var parsing (bounded int)
     ├── ip.py            # Trusted proxy IP resolution
+    ├── sanitize.py      # Text sanitization — output, log, and field-level (single source of truth)
     └── timing.py        # Latency decorator + TimingContext context manager
 ```
 22-layer defense-in-depth covering webhook signature verification, API key authentication, rate limiting, input validation, output sanitization, security headers, request tracing, LLM timeout enforcement, indirect prompt injection defense, and more. See **[docs/security.md](docs/security.md)** for the full security architecture, threat model, and known gaps.

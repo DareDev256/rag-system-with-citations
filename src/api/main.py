@@ -6,9 +6,9 @@ the retrieval, LLM, and response-builder modules. Security enforcement
 (rate limiting, auth, headers, body size) lives in middleware.py.
 """
 
+import asyncio
 import logging
 import os
-import re
 
 from contextlib import asynccontextmanager
 
@@ -22,13 +22,13 @@ from src.api.middleware import (
     apply_security_headers,
     authenticate,
     check_rate_limit,
-    sanitize_output,
 )
 from src.api.schemas import QueryRequest, QueryResponse
 from src.api.response import build_citations, build_diagnostics
 from src.retrieval.search import perform_search
 from src.llm.synthesize import classify_query_async, synthesize_answer_async
 from src.utils.ip import resolve_client_ip
+from src.utils.sanitize import sanitize_log, sanitize_output
 from src.utils.timing import TimingContext
 
 # Logs
@@ -47,7 +47,7 @@ async def lifespan(app):
 app = FastAPI(
     title="RAG System with Citations",
     description="Production-ready RAG API with source attribution and confidence scoring",
-    version="1.20.6",
+    version="1.24.3",
     docs_url=None if os.getenv("DISABLE_DOCS") else "/docs",
     redoc_url=None if os.getenv("DISABLE_DOCS") else "/redoc",
     lifespan=lifespan,
@@ -111,18 +111,18 @@ async def query_endpoint(request: QueryRequest, req: Request):
 
         # 1. Classify
         category = await classify_query_async(original_query)
-        safe_query = re.sub(r'[\x00-\x1f\x7f]', ' ', original_query)[:200]
         request_id = req.state.request_id if hasattr(req.state, "request_id") else "unknown"
-        logger.info("Query: %s | Category: %s | request_id=%s", safe_query, category, request_id)
+        logger.info("Query: %s | Category: %s | request_id=%s", sanitize_log(original_query), category, request_id)
 
         # 2. Rewrite if ambiguous
         final_query = original_query
         if category == "ambiguous":
             pass
 
-        # 3. Retrieve
+        # 3. Retrieve — offload to thread pool to avoid blocking the event
+        #    loop during CPU-intensive FAISS search + embedding inference.
         with TimingContext() as retrieval_timer:
-            search_results = perform_search(final_query, k=request.k)
+            search_results = await asyncio.to_thread(perform_search, final_query, k=request.k)
 
         # 4. Synthesize
         with TimingContext() as synthesis_timer:
@@ -131,13 +131,15 @@ async def query_endpoint(request: QueryRequest, req: Request):
         # 5. Format Response
         citations = build_citations(search_results, synthesis_result, sanitize_output)
 
-    # 6. Diagnostics (opt-in)
+    # 6. Diagnostics (opt-in) — reuse the CitationAnalysis already
+    #    computed during synthesis to avoid a redundant analyze_citations call.
     diagnostics = None
     if request.include_diagnostics:
         diagnostics = build_diagnostics(
             search_results, synthesis_result["answer"],
             retrieval_timer.ms, synthesis_timer.ms,
             synthesis_result["confidence"],
+            citation_analysis=synthesis_result.get("_citation_analysis"),
         )
 
     return QueryResponse(

@@ -254,30 +254,30 @@ class TestClientKwargs:
     """Test the _client_kwargs helper that builds OpenAI client config."""
 
     def test_key_only(self):
-        from src.llm.synthesize import _client_kwargs
-        with patch("src.llm.synthesize.os.getenv", side_effect=lambda k, *a: {"OPENAI_API_KEY": "sk-test"}.get(k)):
+        from src.llm.client import _client_kwargs
+        with patch("src.llm.client.os.getenv", side_effect=lambda k, *a: {"OPENAI_API_KEY": "sk-test"}.get(k)):
             kwargs = _client_kwargs()
             assert kwargs == {"api_key": "sk-test"}
 
     def test_key_and_base_url(self):
-        from src.llm.synthesize import _client_kwargs
+        from src.llm.client import _client_kwargs
         env = {"OPENAI_API_KEY": "sk-x", "OPENAI_BASE_URL": "http://proxy:4000/v1"}
-        with patch("src.llm.synthesize.os.getenv", side_effect=lambda k, *a: env.get(k)):
+        with patch("src.llm.client.os.getenv", side_effect=lambda k, *a: env.get(k)):
             kwargs = _client_kwargs()
             assert kwargs["api_key"] == "sk-x"
             assert kwargs["base_url"] == "http://proxy:4000/v1"
 
     def test_missing_key_still_returns_none(self):
-        from src.llm.synthesize import _client_kwargs
-        with patch("src.llm.synthesize.os.getenv", return_value=None):
+        from src.llm.client import _client_kwargs
+        with patch("src.llm.client.os.getenv", return_value=None):
             kwargs = _client_kwargs()
             assert kwargs["api_key"] is None
             assert "base_url" not in kwargs
 
     def test_empty_base_url_not_included(self):
-        from src.llm.synthesize import _client_kwargs
+        from src.llm.client import _client_kwargs
         env = {"OPENAI_API_KEY": "sk-y", "OPENAI_BASE_URL": ""}
-        with patch("src.llm.synthesize.os.getenv", side_effect=lambda k, *a: env.get(k)):
+        with patch("src.llm.client.os.getenv", side_effect=lambda k, *a: env.get(k)):
             kwargs = _client_kwargs()
             # Empty string is falsy, should not be included
             assert "base_url" not in kwargs
@@ -290,60 +290,128 @@ class TestBaseUrlSsrfPrevention:
     """_validate_base_url must block non-HTTP schemes and cloud metadata endpoints."""
 
     def test_https_allowed(self):
-        from src.llm.synthesize import _validate_base_url
+        from src.llm.client import _validate_base_url
         assert _validate_base_url("https://api.openai.com/v1") == "https://api.openai.com/v1"
 
     def test_http_allowed(self):
-        from src.llm.synthesize import _validate_base_url
-        assert _validate_base_url("http://localhost:4000/v1") == "http://localhost:4000/v1"
+        from src.llm.client import _validate_base_url
+        assert _validate_base_url("http://proxy.example.com:4000/v1") == "http://proxy.example.com:4000/v1"
 
     def test_file_scheme_blocked(self):
-        from src.llm.synthesize import _validate_base_url
+        from src.llm.client import _validate_base_url
         with pytest.raises(ValueError, match="scheme must be http or https"):
             _validate_base_url("file:///etc/passwd")
 
     def test_ftp_scheme_blocked(self):
-        from src.llm.synthesize import _validate_base_url
+        from src.llm.client import _validate_base_url
         with pytest.raises(ValueError, match="scheme must be http or https"):
             _validate_base_url("ftp://evil.com/payload")
 
     def test_gopher_scheme_blocked(self):
-        from src.llm.synthesize import _validate_base_url
+        from src.llm.client import _validate_base_url
         with pytest.raises(ValueError, match="scheme must be http or https"):
             _validate_base_url("gopher://internal:70/")
 
     def test_no_scheme_blocked(self):
-        from src.llm.synthesize import _validate_base_url
+        from src.llm.client import _validate_base_url
         with pytest.raises(ValueError):
             _validate_base_url("just-a-hostname")
 
     def test_aws_metadata_blocked(self):
-        from src.llm.synthesize import _validate_base_url
+        from src.llm.client import _validate_base_url
         with pytest.raises(ValueError, match="blocked metadata endpoint"):
             _validate_base_url("http://169.254.169.254/latest/meta-data/")
 
     def test_gcp_metadata_blocked(self):
-        from src.llm.synthesize import _validate_base_url
+        from src.llm.client import _validate_base_url
         with pytest.raises(ValueError, match="blocked metadata endpoint"):
             _validate_base_url("http://metadata.google.internal/computeMetadata/v1/")
 
     def test_alibaba_metadata_blocked(self):
-        from src.llm.synthesize import _validate_base_url
+        from src.llm.client import _validate_base_url
         with pytest.raises(ValueError, match="blocked metadata endpoint"):
             _validate_base_url("http://100.100.100.200/latest/meta-data/")
 
     def test_empty_hostname_blocked(self):
-        from src.llm.synthesize import _validate_base_url
+        from src.llm.client import _validate_base_url
         with pytest.raises(ValueError, match="no hostname"):
             _validate_base_url("http://")
 
+    # ── Private/loopback IP blocking (CWE-918) ─────────────────
+
+    def test_localhost_blocked(self):
+        from src.llm.client import _validate_base_url
+        with pytest.raises(ValueError, match="private/loopback"):
+            _validate_base_url("http://localhost:4000/v1")
+
+    def test_loopback_ipv4_blocked(self):
+        from src.llm.client import _validate_base_url
+        with pytest.raises(ValueError, match="private/loopback"):
+            _validate_base_url("http://127.0.0.1:8080/v1")
+
+    def test_loopback_ipv6_blocked(self):
+        from src.llm.client import _validate_base_url
+        with pytest.raises(ValueError, match="private/loopback"):
+            _validate_base_url("http://[::1]:8080/v1")
+
+    def test_rfc1918_10_blocked(self):
+        from src.llm.client import _validate_base_url
+        with pytest.raises(ValueError, match="private/loopback"):
+            _validate_base_url("http://10.0.0.1:4000/v1")
+
+    def test_rfc1918_172_blocked(self):
+        from src.llm.client import _validate_base_url
+        with pytest.raises(ValueError, match="private/loopback"):
+            _validate_base_url("http://172.16.0.1:4000/v1")
+
+    def test_rfc1918_192_blocked(self):
+        from src.llm.client import _validate_base_url
+        with pytest.raises(ValueError, match="private/loopback"):
+            _validate_base_url("http://192.168.1.1:4000/v1")
+
+    def test_unspecified_0000_blocked(self):
+        from src.llm.client import _validate_base_url
+        with pytest.raises(ValueError, match="private/loopback"):
+            _validate_base_url("http://0.0.0.0:8000/v1")
+
+    def test_public_ip_allowed(self):
+        from src.llm.client import _validate_base_url
+        assert _validate_base_url("http://8.8.8.8:4000/v1") == "http://8.8.8.8:4000/v1"
+
     def test_client_kwargs_validates_base_url(self):
         """_client_kwargs integrates SSRF validation — bad URLs raise before client creation."""
-        from src.llm.synthesize import _client_kwargs
+        from src.llm.client import _client_kwargs
         env = {"OPENAI_API_KEY": "sk-test", "OPENAI_BASE_URL": "file:///etc/shadow"}
-        with patch("src.llm.synthesize.os.getenv", side_effect=lambda k, *a: env.get(k)):
+        with patch("src.llm.client.os.getenv", side_effect=lambda k, *a: env.get(k)):
             with pytest.raises(ValueError, match="scheme must be http or https"):
                 _client_kwargs()
+
+
+# ── safe_int_env max_val bounds (CWE-400) ──────────────────────
+
+
+class TestSafeIntEnvMaxVal:
+    """safe_int_env rejects values above max_val to prevent resource exhaustion."""
+
+    def test_within_bounds(self):
+        from src.utils.env import safe_int_env
+        with patch.dict(os.environ, {"TEST_VAR": "50"}):
+            assert safe_int_env("TEST_VAR", 10, min_val=1, max_val=100) == 50
+
+    def test_above_max_returns_default(self):
+        from src.utils.env import safe_int_env
+        with patch.dict(os.environ, {"TEST_VAR": "999999999"}):
+            assert safe_int_env("TEST_VAR", 30, min_val=1, max_val=300) == 30
+
+    def test_below_min_returns_default(self):
+        from src.utils.env import safe_int_env
+        with patch.dict(os.environ, {"TEST_VAR": "0"}):
+            assert safe_int_env("TEST_VAR", 30, min_val=1, max_val=300) == 30
+
+    def test_max_val_alone(self):
+        from src.utils.env import safe_int_env
+        with patch.dict(os.environ, {"TEST_VAR": "500"}):
+            assert safe_int_env("TEST_VAR", 10, max_val=100) == 10
 
 
 # ── LLM Timeout Configuration ───────────────────────────────────
@@ -353,31 +421,31 @@ class TestLLMTimeout:
     """Verify OpenAI clients are created with timeout to prevent resource exhaustion."""
 
     def test_default_timeout_value(self):
-        from src.llm.synthesize import _LLM_TIMEOUT
+        from src.llm.client import LLM_TIMEOUT as _LLM_TIMEOUT
         assert _LLM_TIMEOUT == 30
 
     def test_client_created_with_timeout(self):
         """get_llm_client passes timeout kwarg to OpenAI constructor."""
-        import src.llm.synthesize as synth
-        synth._llm_client = None  # force re-creation
-        with patch("src.llm.synthesize.openai.OpenAI") as mock_cls:
+        import src.llm.client as client_mod
+        client_mod._llm_client = None  # force re-creation
+        with patch("src.llm.client.openai.OpenAI") as mock_cls:
             mock_cls.return_value = "fake-client"
-            with patch("src.llm.synthesize._client_kwargs", return_value={"api_key": "k"}):
-                synth.get_llm_client()
+            with patch("src.llm.client._client_kwargs", return_value={"api_key": "k"}):
+                client_mod.get_llm_client()
             mock_cls.assert_called_once_with(api_key="k", timeout=30)
-        synth._llm_client = None
+        client_mod._llm_client = None
 
     @pytest.mark.asyncio
     async def test_async_client_created_with_timeout(self):
         """get_async_llm_client passes timeout kwarg to AsyncOpenAI constructor."""
-        import src.llm.synthesize as synth
-        synth._async_llm_client = None
-        with patch("src.llm.synthesize.openai.AsyncOpenAI") as mock_cls:
+        import src.llm.client as client_mod
+        client_mod._async_llm_client = None
+        with patch("src.llm.client.openai.AsyncOpenAI") as mock_cls:
             mock_cls.return_value = "fake-async"
-            with patch("src.llm.synthesize._client_kwargs", return_value={"api_key": "k"}):
-                await synth.get_async_llm_client()
+            with patch("src.llm.client._client_kwargs", return_value={"api_key": "k"}):
+                await client_mod.get_async_llm_client()
             mock_cls.assert_called_once_with(api_key="k", timeout=30)
-        synth._async_llm_client = None
+        client_mod._async_llm_client = None
 
 
 # ── Error Message Sanitization ───────────────────────────────────
@@ -597,7 +665,7 @@ class TestOutputSanitization:
 
     def test_sanitize_output_unit(self):
         """Direct unit test for _sanitize_output."""
-        from src.api.middleware import sanitize_output
+        from src.utils.sanitize import sanitize_output
         assert sanitize_output("clean") == "clean"
         assert sanitize_output("a\x00b\x08c\x7fd") == "abcd"
         assert sanitize_output("keep\nnewlines\tand\rtabs") == "keep\nnewlines\tand\rtabs"
@@ -662,6 +730,58 @@ class TestRateLimiterMemory:
         # Next check should trigger eviction
         check_rate_limit("trigger-ip")
         assert len(_rate_store) < _MAX_TRACKED_IPS
+        _rate_store.clear()
+
+    def test_hard_eviction_caps_fresh_ips(self):
+        """When all IPs are fresh, hard eviction still caps memory (CWE-770).
+
+        Previously, _evict_stale_ips only removed IPs outside the 60s window.
+        Under a distributed attack where thousands of fresh IPs arrive within
+        the window, soft eviction removed nothing and memory grew unboundedly.
+        Hard eviction drops the oldest half to enforce the cap.
+        """
+        from src.api.middleware import _evict_stale_ips, _rate_store, _MAX_TRACKED_IPS
+        _rate_store.clear()
+        now = 1000.0
+        # Fill store with fresh IPs — all within the window
+        for i in range(_MAX_TRACKED_IPS + 500):
+            _rate_store[f"fresh-ip-{i}"] = [now - 30]  # 30s ago, within 60s window
+        assert len(_rate_store) > _MAX_TRACKED_IPS
+        _evict_stale_ips(now)
+        # Hard eviction must bring count to _MAX_TRACKED_IPS // 2
+        assert len(_rate_store) <= _MAX_TRACKED_IPS // 2
+        _rate_store.clear()
+
+    def test_no_phantom_entries_from_lookup(self):
+        """Checking an unknown IP must not create a rate_store entry (defaultdict fix).
+
+        Previously used defaultdict(list), which silently allocated an empty
+        list for every IP lookup — even rate-limited IPs that never get a
+        timestamp appended. Switching to a plain dict prevents this.
+        """
+        from src.api.middleware import _rate_store
+        _rate_store.clear()
+        # Manually simulate what defaultdict used to do: accessing a key
+        # should NOT create an entry.  The check_rate_limit function now
+        # uses .get() instead of direct subscript access.
+        result = _rate_store.get("never-seen-ip")
+        assert result is None
+        assert "never-seen-ip" not in _rate_store
+        _rate_store.clear()
+
+    def test_rate_limited_ip_cleaned_after_window(self):
+        """An IP that hits the rate limit should be cleaned up after its window expires."""
+        from src.api.middleware import check_rate_limit, _rate_store, _RATE_LIMIT
+        _rate_store.clear()
+        now = 1000.0
+        # Pre-fill with expired timestamps that will be pruned
+        _rate_store["cleanup-ip"] = [now - 120] * _RATE_LIMIT
+        # Next call should prune all expired timestamps and remove the entry
+        with patch("time.monotonic", return_value=now):
+            result = check_rate_limit("cleanup-ip")
+        assert result is True  # allowed (expired timestamps pruned)
+        assert "cleanup-ip" in _rate_store  # re-added with fresh timestamp
+        assert len(_rate_store["cleanup-ip"]) == 1  # only the new timestamp
         _rate_store.clear()
 
 

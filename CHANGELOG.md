@@ -2,6 +2,97 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.24.3] - 2026-04-15
+
+### Fixed
+- **Python 3.9 compatibility broken by 3.10+ syntax (CWE-710)** — `CitationAnalysis` dataclass used `slots=True` (Python 3.10+), crashing 9 test files at collection time with `TypeError: dataclass() got an unexpected keyword argument 'slots'`. Replaced with manual `__slots__` definition for the same memory/performance benefit on Python 3.9+. Also fixed `str | None` union type annotation in `authenticate()` (PEP 604, 3.10+) → `Optional[str]` with proper `typing` import.
+
+## [1.24.2] - 2026-04-15
+
+### Fixed
+- **LLM response parsers crash on `None` content (CWE-754)** — `_parse_classification` and `_parse_synthesis` called `.strip()` on `response.choices[0].message.content` without guarding against `None` (content filter, tool calls, refusal) or empty `choices` (API errors). While `_safe_llm_call` caught the resulting `AttributeError`/`IndexError`, the error was logged as a generic failure with no diagnostic signal — indistinguishable from network errors or malformed responses. Now both parsers explicitly detect these conditions, log the specific cause, and return clean fallbacks without hitting the exception handler.
+
+### Added
+- 4 new tests (570 total): `None` content and empty choices coverage for both classification and synthesis parsers.
+
+## [1.24.1] - 2026-04-14
+
+### Fixed
+- **Event loop blocking in `/query` endpoint** — `perform_search` (FAISS search + embedding inference) was called synchronously inside the async handler, blocking the event loop during CPU-intensive operations. All concurrent requests (including `/health` probes) would stall until search completed. Now offloaded via `asyncio.to_thread()` so the event loop stays responsive under load.
+- **Shallow copy mutation bug in synthesis error fallback** — `_SYNTHESIS_ERROR` was a module-level dict with a mutable `[]` for `citations_used`. The `dict()` shallow copy shared that list across all error responses — if any downstream code mutated it, all subsequent fallbacks would be corrupted. Replaced with `_synthesis_error()` factory function that returns a fresh dict with independent lists on every call.
+
+## [1.24.0] - 2026-04-13
+
+### Security
+- **SSRF: Block private/loopback IPs in `OPENAI_BASE_URL` (CWE-918)** — `_validate_base_url` previously only blocked cloud metadata endpoints (169.254.169.254, metadata.google.internal). Now also blocks loopback (127.0.0.1, ::1), RFC-1918 private ranges (10/8, 172.16/12, 192.168/16), link-local, multicast, unspecified (0.0.0.0), and the `localhost` hostname. Prevents attackers with env var access from probing internal services.
+- **Bounded env var integers with `max_val` (CWE-400)** — `safe_int_env` now supports an upper bound. Applied to `MAX_BODY_BYTES` (≤10MB), `RATE_LIMIT_RPM` (≤1000), `LLM_TIMEOUT` (≤300s), `HSTS_MAX_AGE` (≤2 years). Prevents resource exhaustion or security bypass via absurdly large env var values.
+- **Security headers on ASGI-level error responses** — `MaxBodySizeMiddleware._send_json()` now includes `X-Content-Type-Options`, `X-Frame-Options`, `CSP`, `HSTS`, `Cache-Control`, and `Referrer-Policy` headers on 413/400 responses. Previously these responses bypassed the middleware stack and lacked all security headers.
+
+### Added
+- 12 new security tests (566 total): 8 for private IP SSRF blocking, 4 for `safe_int_env` `max_val` bounds.
+
+## [1.23.0] - 2026-04-13
+
+### Changed
+- **Extracted text sanitization into `src/utils/sanitize.py`** — consolidated three scattered sanitization functions (`sanitize_output` from middleware.py, `_safe_log_query`/`_CONTROL_RE` from main.py, `_sanitize_field` from response.py) into a single authoritative module. Each function serves a distinct pipeline stage: `sanitize_output` (LLM responses → client, preserves whitespace), `sanitize_log` (queries → log output, strips all control chars + truncates), `sanitize_field` (null-safe metadata coercion). Removed duplicate regex patterns and unused `re` import from main.py. All 554 tests pass, 5 test imports updated to new paths.
+
+## [1.22.0] - 2026-04-12
+
+### Changed
+- **Extracted citation analysis into `src/llm/citations.py`** — `CitationAnalysis` dataclass, `analyze_citations()`, `calculate_confidence()`, `extract_cited_doc_ids()`, `get_available_doc_ids()`, and `CITATION_PATTERN` moved from `synthesize.py` to a dedicated module. `synthesize.py` now focuses solely on LLM orchestration (safe-call wrappers, classification/synthesis entry points, prompt constants). All 7 test files and 2 src modules updated to import from `src.llm.citations` directly — no re-exports, no backward-compat shims. 554 tests pass unchanged.
+
+## [1.21.6] - 2026-04-12
+
+### Added
+- **Synthesis pipeline documentation (`docs/synthesis-pipeline.md`)** — comprehensive deep-dive into `analyze_citations()`, `CitationAnalysis` dataclass, `calculate_confidence()` scoring algorithm, `_safe_llm_call` error handling, diagnostics pipeline data flow, quality score formula weights, citation regex design, prompt injection defense layers, and guidance for adding new LLM entry points. This is the first dedicated documentation for the system's core value proposition: citation-enforced answers with confidence scoring.
+
+## [1.21.5] - 2026-04-12
+
+### Fixed
+- **Rate limiter thread safety (CWE-362)** — `check_rate_limit` and `_evict_stale_ips` mutated the shared `_rate_store` dict without synchronization. Under concurrent FastAPI requests (thread pool dispatch), this caused `RuntimeError: dictionary changed size during iteration` during eviction and data races on timestamp lists. Added `threading.Lock` around all `_rate_store` mutations. 5 regression tests added covering concurrent same-IP, distinct-IP, and eviction-under-contention scenarios.
+- **Embedder singleton race condition (CWE-362)** — `Embedder.__new__` claimed "thread-safe singleton" but had no locking. Two threads calling `Embedder()` simultaneously could both pass the `_instance is None` check and load the model twice, wasting memory and producing non-deterministic state. Added double-checked locking with `threading.Lock`. 2 regression tests added (554 total).
+
+## [1.21.4] - 2026-04-09
+
+### Fixed
+- **Rate limiter memory exhaustion under distributed attacks (CWE-770)** — `check_rate_limit` used `defaultdict(list)`, which silently allocated entries for every IP lookup, even rate-limited ones that never got a timestamp. Under IP rotation attacks, `_evict_stale_ips` only removed IPs outside the 60s window; when all IPs were fresh, eviction removed nothing and the dict grew unboundedly. Fixed by switching to a plain `dict` with `.get()` (no phantom entries), pruning empty entries eagerly on access, and adding hard eviction that drops the oldest half of entries when soft eviction fails to free enough space. 3 regression tests added (547 total).
+
+## [1.21.3] - 2026-04-09
+
+### Added
+- **30 tests for untested critical code paths** — `_safe_llm_call` / `_safe_llm_call_async` error fallback behavior (8 tests: success parsing, connection errors, runtime errors, parser crashes, kwargs forwarding), `call_llm` / `call_llm_async` raw delegation (3 tests), `_parse_classification` edge cases (8 tests: all valid categories, unknown defaults, whitespace, case sensitivity, empty/multiword junk), `calculate_confidence` `_available_ids` optimization kwarg (3 tests: parity with auto-compute, empty set, superset), `get_available_doc_ids` degenerate inputs (4 tests: empty string, all-None, missing key, mixed types), `extract_cited_doc_ids` edge cases (4 tests: nested brackets, deduplication, empty brackets, available_ids filtering) — 544 tests total across 20 suites
+
+## [1.21.2] - 2026-04-09
+
+### Fixed
+- **Fallback citation path no longer returns empty-string `doc_id`** — when the LLM omits `[doc_id]` citations, `_parse_synthesis` falls back to including the top search result. Previously it took `search_results[:1]` blindly, which could include a result with `doc_id=None`, producing `Citation(doc_id="", ...)` in the API response. Now iterates to find the first result with a valid doc_id; if all results have `None` doc_id, returns no fallback citation instead of a broken one. 2 regression tests added (514 total).
+
+## [1.21.1] - 2026-04-07
+
+### Fixed
+- **Atomic `save_index()` prevents data corruption on crash** — previously wrote FAISS index and JSON metadata sequentially; a crash between the two writes left the store in an inconsistent state where search results silently disappeared. Now writes to temp files first, then atomically renames via `os.replace()` (metadata first to preserve the `len(metadata) >= index.ntotal` invariant). Temp files are cleaned up on failure. 2 regression tests added (512 total).
+
+## [1.21.0] - 2026-04-07
+
+### Changed
+- **Extracted LLM client infrastructure to `src/llm/client.py`** — SSRF validation (`_validate_base_url`), client configuration (`_client_kwargs`), thread-safe singletons (`get_llm_client`, `get_async_llm_client`), model constants, and raw call helpers now live in a dedicated module. `synthesize.py` drops from 393 → 300 lines and focuses purely on synthesis logic (citation analysis, confidence scoring, prompt handling). All 510 tests updated and passing.
+
+## [1.20.9] - 2026-04-07
+
+### Changed
+- **README updated to reflect current project state** — test count corrected from 488 → 510 across 19 suites (was 18), added `test_recent_refactors.py` (22 tests covering CitationAnalysis pipeline, prompt constants, synthesis builder, dimension validation) to the test table, updated Key Features test count
+
+## [1.20.8] - 2026-04-06
+
+### Added
+- **22 tests for recently refactored code paths** — direct unit tests for `analyze_citations()` (9 tests: coverage, hallucination partitioning, frozen immutability, integer/zero doc_id coercion), `_build_synthesis_prompt()` (4 tests: context wiring, None exclusion, format placeholder injection safety), `_parse_synthesis` CitationAnalysis threading (3 tests: presence, correctness, reusability by `build_diagnostics`), prompt constant stability (3 tests: message builder wiring, citation format instruction), `_validate_dimension` (3 tests: no-index no-op, match, mismatch) — 510 tests total
+
+## [1.20.7] - 2026-04-06
+
+### Changed
+- **Eliminated redundant `analyze_citations` call in diagnostics path** — `_parse_synthesis` now threads its pre-computed `CitationAnalysis` through the synthesis result dict (`_citation_analysis` key), and `build_diagnostics` accepts an optional `citation_analysis` kwarg to reuse it. Same pure function, same inputs — no reason to pay twice on every diagnostics-enabled request
+- **Extracted `_safe_log_query` helper in `main.py`** — inline `re.sub(...)[:200]` log sanitization replaced with a named function, keeping the endpoint handler focused on pipeline orchestration
+
 ## [1.20.6] - 2026-04-05
 
 ### Changed

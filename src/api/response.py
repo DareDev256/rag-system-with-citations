@@ -5,25 +5,18 @@ handler so they're independently testable and the handler reads as a
 clean pipeline orchestrator.
 """
 
-from typing import Dict, List, Optional
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 from src.api.schemas import Citation, Diagnostics
 from src.eval.metrics import estimate_hallucination_rate, calculate_answer_quality
+from src.llm.citations import analyze_citations
 from src.llm.prompt import build_context_str
-from src.llm.synthesize import analyze_citations
+from src.utils.sanitize import sanitize_field
 
-
-def _sanitize_field(text, sanitize_fn) -> str:
-    """Apply output sanitizer to a single field, handling None and non-str types.
-
-    JSON metadata can contain non-string values (e.g. integer doc_ids).
-    Coerces to str before sanitizing to prevent TypeError in re.sub().
-    Uses explicit ``is None`` instead of falsy check so valid values
-    like ``0`` are preserved rather than silently dropped.
-    """
-    if text is None:
-        return ""
-    return sanitize_fn(str(text))
+if TYPE_CHECKING:
+    from src.llm.citations import CitationAnalysis
 
 
 def build_citations(
@@ -38,10 +31,10 @@ def build_citations(
     """
     return [
         Citation(
-            doc_id=_sanitize_field(res.get("doc_id"), sanitize_fn),
-            snippet=_sanitize_field(res.get("snippet"), sanitize_fn),
+            doc_id=sanitize_field(res.get("doc_id"), sanitize_fn),
+            snippet=sanitize_field(res.get("snippet"), sanitize_fn),
             score=res.get("score"),
-            source=_sanitize_field(res.get("source"), sanitize_fn) or None,
+            source=sanitize_field(res.get("source"), sanitize_fn) or None,
         )
         for res in synthesis_result.get("citations_used", [])
     ]
@@ -53,13 +46,16 @@ def build_diagnostics(
     retrieval_ms: float,
     synthesis_ms: float,
     confidence: float,
+    *,
+    citation_analysis: Optional[CitationAnalysis] = None,
 ) -> Diagnostics:
     """Compute retrieval diagnostics: coverage, hallucination, quality, timing.
 
-    Separated from the endpoint so diagnostics logic can be tested without
-    standing up the full HTTP stack.
+    When *citation_analysis* is supplied (e.g. from the synthesis result),
+    skips the redundant ``analyze_citations`` call — same pure function,
+    same inputs, no reason to pay twice.
     """
-    analysis = analyze_citations(answer, search_results)
+    analysis = citation_analysis or analyze_citations(answer, search_results)
     context_str = build_context_str(search_results)
     hallucination_rate = estimate_hallucination_rate(answer, context_str)
     quality = calculate_answer_quality(analysis.coverage, hallucination_rate, confidence)
