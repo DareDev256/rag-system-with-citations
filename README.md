@@ -1,4 +1,4 @@
-# RAG System with Citations
+# RAG with Citations
 
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776ab?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
@@ -6,11 +6,35 @@
 ![Version](https://img.shields.io/badge/version-1.24.3-blue?style=flat-square)
 [![CI](https://github.com/DareDev256/rag-system-with-citations/actions/workflows/ci.yml/badge.svg)](https://github.com/DareDev256/rag-system-with-citations/actions/workflows/ci.yml)
 
-A production-hardened Retrieval-Augmented Generation API that delivers grounded answers with explicit source citations, real-time confidence scoring, and 22 layers of defense-in-depth, each mapped to a CWE.
+A Python FastAPI service for RAG with citations, built for developers who need answers they can check: every claim names the source document it came from, and the confidence score is computed from citation coverage instead of being reported by the model.
+
+![The API's OpenAPI schema in Swagger UI: POST /query returns an answer with citations, a confidence score, latency and optional diagnostics](docs/screenshots/2026-11-15_openapi-schema.png)
 
 **Every answer must cite its sources. If it can't, the confidence score reflects that.**
 
----
+## Quick Start
+
+```bash
+git clone https://github.com/DareDev256/rag-system-with-citations.git
+cd rag-system-with-citations
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+```
+
+```bash
+cp .env.example .env
+# Set OPENAI_API_KEY=sk-...
+```
+
+```bash
+python -m src.data.ingest          # Build the FAISS index
+uvicorn src.api.main:app --reload  # Start the API on http://localhost:8000
+pytest tests/ -q                   # Mocked test suite, no API key needed
+```
+
+The API's own Content-Security-Policy blocks the CDN scripts that FastAPI's Swagger page at `/docs` loads, so in a browser that page stays blank. Read the schema at `/openapi.json`, or call the endpoints with curl as shown below.
+
+License: MIT, see [LICENSE](LICENSE).
 
 ## The Problem
 
@@ -21,9 +45,8 @@ Standard LLM APIs hallucinate freely and report high confidence regardless. This
 - **Citation-enforced answers** — LLM must reference `[doc_id]` from retrieved context or confidence drops to 0.3
 - **Real confidence scoring** — calculated from citation coverage ratio, not model self-assessment
 - **Hallucination detection** — flags citations that reference documents not in the retrieval set, plus a word-overlap `hallucination_rate` and composite `answer_quality_score` (0–1) in diagnostics
-- **22-layer security** — rate limiting (thread-safe), API auth, input validation, output sanitization, HSTS, CSP (validated), request tracing, SSRF prevention (base URL + embeddings + LLM proxy), webhook HMAC verification, header injection defense, auth failure logging, pinned dependencies, CI security scanning, indirect prompt injection defense (snippet truncation + injection pattern neutralization + XML delimiter isolation), **metadata schema validation** (CWE-20 — type/length/format enforcement on ingest + storage load)
+- **21-layer security** — rate limiting (thread-safe), API auth, input validation, output sanitization, HSTS, CSP (validated), request tracing, SSRF prevention (base URL + embeddings + LLM proxy), header injection defense, auth failure logging, pinned dependencies, CI security scanning, indirect prompt injection defense (snippet truncation + injection pattern neutralization + XML delimiter isolation), **metadata schema validation** (CWE-20 — type/length/format enforcement on ingest + storage load)
 - **Provider-agnostic** — swap OpenAI for Claude, Ollama, or any OpenAI-compatible proxy with one env var
-- **Webhook-triggered reindexing** — `POST /webhook/reindex` with HMAC-SHA256 signature verification for CMS/CI pipeline integration
 - **Fully mocked test suite, zero external deps** — 20 suites under `tests/`, runs green in CI without API keys, network, or a FAISS index
 
 ## Architecture
@@ -74,25 +97,6 @@ Standard LLM APIs hallucinate freely and report high confidence regardless. This
 
 **Data flow:** Documents → Chunk → Embed (all-MiniLM-L6-v2) → FAISS Index → Query-time retrieval → LLM synthesis with enforced citations → Confidence scoring → Sanitized response
 
-## Quick Start
-
-```bash
-git clone https://github.com/DareDev256/rag-system-with-citations.git
-cd rag-system-with-citations
-python3 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-```
-
-```bash
-cp .env.example .env
-# Set OPENAI_API_KEY=sk-...
-```
-
-```bash
-python -m src.data.ingest          # Build the FAISS index
-uvicorn src.api.main:app --reload  # Start the API → http://localhost:8000/docs
-```
-
 ## API
 
 ### `POST /query`
@@ -139,20 +143,6 @@ curl -s -X POST http://localhost:8000/query \
 }
 ```
 
-### `POST /webhook/reindex`
-
-Trigger document re-indexing via signed webhook (e.g., from a CMS or CI pipeline):
-
-```bash
-# Generate signature and send
-SECRET="your-webhook-secret"
-PAYLOAD='{"event": "document_updated"}'
-SIG="sha256=$(echo -n "$PAYLOAD" | openssl dgst -sha256 -hmac "$SECRET" | cut -d' ' -f2)"
-curl -X POST http://localhost:8000/webhook/reindex \
-  -H "X-Hub-Signature-256: $SIG" \
-  -d "$PAYLOAD"
-```
-
 ### `GET /health`
 
 ```bash
@@ -172,7 +162,7 @@ Real metric, not model self-assessment:
 
 ## Security
 
-22-layer defense-in-depth. Each layer maps to a specific CWE threat class:
+21-layer defense-in-depth. Each layer maps to a specific CWE threat class:
 
 | Layer | Defense | CWE |
 |-------|---------|-----|
@@ -190,21 +180,20 @@ Real metric, not model self-assessment:
 | 12 | Log injection prevention | CWE-117 |
 | 13 | Embedding model name validation | CWE-94 |
 | 14 | Non-root Docker container | CWE-250 |
-| 15 | Webhook HMAC-SHA256 signature verification | CWE-345 |
-| 16 | SSRF prevention on proxy URL (scheme validation) | CWE-918 |
-| 17 | Indirect prompt injection — snippet truncation | CWE-74 |
-| 18 | Indirect prompt injection — pattern neutralization | CWE-74 |
-| 19 | Indirect prompt injection — XML delimiter isolation | CWE-74 |
-| 20 | Auth failure logging (brute-force visibility) | CWE-778 |
-| 21 | Metadata schema validation (type/length/format) | CWE-20 |
-| 22 | Pinned dependencies (no floating versions) | CWE-829 |
+| 15 | SSRF prevention on proxy URL (scheme validation) | CWE-918 |
+| 16 | Indirect prompt injection — snippet truncation | CWE-74 |
+| 17 | Indirect prompt injection — pattern neutralization | CWE-74 |
+| 18 | Indirect prompt injection — XML delimiter isolation | CWE-74 |
+| 19 | Auth failure logging (brute-force visibility) | CWE-778 |
+| 20 | Metadata schema validation (type/length/format) | CWE-20 |
+| 21 | Pinned dependencies (no floating versions) | CWE-829 |
 
 Full architecture and threat model: **[docs/security.md](docs/security.md)**
 
 ### Deep Dives
 
 - **[Synthesis Pipeline](docs/synthesis-pipeline.md)** — `analyze_citations()`, `CitationAnalysis` dataclass, confidence scoring algorithm, diagnostics pipeline, prompt injection defense
-- **[Security Architecture](docs/security.md)** — full threat model, 22-layer CWE mapping, configuration reference, known gaps
+- **[Security Architecture](docs/security.md)** — full threat model, CWE mapping, configuration reference, known gaps
 - **[Proxy Integration](docs/proxy-integration.md)** — LiteLLM, OpenRouter, Ollama, vLLM setup guides
 - **[SocialBu MCP Integration](docs/socialbu-mcp-integration.md)** — connect AI agents to SocialBu for automated social media posting via MCP + OpenAPI proxy
 
@@ -254,7 +243,6 @@ All settings via environment variables or `.env`:
 | `CLASSIFICATION_MODEL` | `gpt-4o-mini` | Query classification model |
 | `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Sentence Transformers embedding model |
 | `LLM_TIMEOUT` | `30` | OpenAI request timeout (1–300 seconds) |
-| `WEBHOOK_SECRET` | — | HMAC-SHA256 secret for `/webhook/reindex` (disabled when unset) |
 | `RATE_LIMIT_RPM` | `30` | Max requests/min per IP |
 | `MAX_BODY_BYTES` | `65536` | Request body size limit (413 on exceed) |
 | `TRUSTED_PROXY_COUNT` | `0` | Reverse proxies for X-Forwarded-For extraction |
@@ -311,7 +299,7 @@ src/
     ├── sanitize.py      # Text sanitization — output, log, and field-level (single source of truth)
     └── timing.py        # Latency decorator + TimingContext context manager
 ```
-22-layer defense-in-depth covering webhook signature verification, API key authentication, rate limiting, input validation, output sanitization, security headers, request tracing, LLM timeout enforcement, indirect prompt injection defense, and more. See **[docs/security.md](docs/security.md)** for the full security architecture, threat model, and known gaps.
+21-layer defense-in-depth covering API key authentication, rate limiting, input validation, output sanitization, security headers, request tracing, LLM timeout enforcement, indirect prompt injection defense, and more. See **[docs/security.md](docs/security.md)** for the full security architecture, threat model, and known gaps.
 
 ## Docker
 
